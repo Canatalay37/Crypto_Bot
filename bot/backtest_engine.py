@@ -9,8 +9,9 @@ from bot.strategies.ma_crossover import MACrossoverStrategy
 
 @dataclass
 class BacktestResult:
-    total_trades: int
+    trade_count: int
     win_rate: float
+    total_pnl: float
     final_balance: float
 
 
@@ -29,14 +30,21 @@ class BacktestEngine:
         start_balance = broker.cash
         for idx, candle in enumerate(feed.candles(), start=1):
             last_price = candle.close
-            signal = strategy.on_price(candle.close)
+            signal = strategy.generate_signal(candle)
+            print(f"ENGINE RECEIVED SIGNAL {signal.action}")
             action = signal.action
 
             executed = False
-            if action == "BUY":
+            if action == "BUY" and broker.position_qty == 0:
                 executed = broker.buy(candle.close, candle.timestamp)
-            elif action == "SELL":
+                if executed and broker.trades:
+                    print(f"OPEN LONG price={broker.trades[-1].price}")
+            elif action == "SELL" and broker.position_qty > 0:
                 executed = broker.sell(candle.close, candle.timestamp)
+                if executed and broker.trades:
+                    last_trade = broker.trades[-1]
+                    print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
+            strategy.on_fill(action, candle.close, executed, candle.timestamp)
 
             if self.log_every and idx % self.log_every == 0:
                 self._log_step(
@@ -45,16 +53,19 @@ class BacktestEngine:
                     broker,
                     start_balance,
                     signal.action,
-                    signal.short_ma,
-                    signal.long_ma,
+                    signal.ema20,
+                    signal.ema200_4h,
                     executed,
                 )
 
         final_balance = broker.equity(last_price) if last_price else broker.cash
-        win_rate = self._win_rate(broker)
+        closed = [t for t in broker.trades if t.side == "SELL"]
+        total_pnl = sum(t.pnl for t in closed)
+        win_rate = self._win_rate(closed)
         return BacktestResult(
-            total_trades=len(broker.trades),
+            trade_count=len(closed),
             win_rate=win_rate,
+            total_pnl=total_pnl,
             final_balance=final_balance,
         )
 
@@ -65,25 +76,24 @@ class BacktestEngine:
         broker: PaperBroker,
         start_balance: float,
         action: str,
-        short_ma: float | None,
-        long_ma: float | None,
+        ema20: float | None,
+        ema200_4h: float | None,
         executed: bool,
     ) -> None:
         equity = broker.equity(candle.close)
         pnl = equity - start_balance
-        suffix = "EXEC" if executed else "SKIP"
-        short_val = f"{short_ma:.2f}" if short_ma is not None else "na"
-        long_val = f"{long_ma:.2f}" if long_ma is not None else "na"
+        exec_flag = "True" if executed else "False"
+        short_val = f"{ema20:.2f}" if ema20 is not None else "na"
+        long_val = f"{ema200_4h:.2f}" if ema200_4h is not None else "na"
         print(
             f"[{idx}] {candle.timestamp} {self.symbol} "
             f"O={candle.open:.2f} H={candle.high:.2f} L={candle.low:.2f} C={candle.close:.2f} V={candle.volume:.2f} "
-            f"MA{short_val}/{long_val} signal={action}({suffix}) "
+            f"EMA20/EMA200(4H)={short_val}/{long_val} signal={action} executed={exec_flag} "
             f"cash={broker.cash:.2f} pos={broker.position_qty:.6f} equity={equity:.2f} pnl={pnl:.2f}"
         )
 
     @staticmethod
-    def _win_rate(broker: PaperBroker) -> float:
-        closed = [t for t in broker.trades if t.side == "SELL"]
+    def _win_rate(closed: list) -> float:
         if not closed:
             return 0.0
         wins = sum(1 for t in closed if t.pnl > 0)

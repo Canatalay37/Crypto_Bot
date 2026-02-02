@@ -23,7 +23,7 @@ def main() -> None:
     last_price = 0.0
     for idx, candle in enumerate(feed.candles(), start=1):
         last_price = candle.close
-        signal = strategy.on_price(candle.close)
+        signal = strategy.on_candle(candle)
         action = signal.action
 
         executed = False
@@ -36,9 +36,15 @@ def main() -> None:
                 qty = risk_cash / candle.close if candle.close > 0 else 0.0
             if qty > 0:
                 executed = broker.buy(candle.close, candle.timestamp, quantity=qty)
+                if executed and broker.trades:
+                    print(f"OPEN LONG price={broker.trades[-1].price}")
         elif action == "SELL" and broker.position_qty > 0:
             qty = broker.position_qty
             executed = broker.sell(candle.close, candle.timestamp)
+            if executed and broker.trades:
+                last_trade = broker.trades[-1]
+                print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
+        strategy.on_fill(action, candle.close, executed, candle.timestamp)
 
         if executed:
             equity = broker.equity(candle.close)
@@ -62,13 +68,14 @@ def main() -> None:
     if closed:
         wins = sum(1 for t in closed if t.pnl > 0)
         win_rate = wins / len(closed)
+    total_pnl = sum(t.pnl for t in closed)
     win_rate_pct = win_rate * 100.0
     print("-" * 72)
     print(
         "Backtest Summary "
-        f"trades={len(broker.trades)} "
-        f"closed={len(closed)} "
+        f"trade_count={len(closed)} "
         f"win_rate={win_rate_pct:.2f}% "
+        f"total_pnl={total_pnl:.2f} "
         f"final_balance={final_balance:.2f}"
     )
 

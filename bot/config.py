@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
 # Data
-CSV_PATH = ROOT_DIR / "data" / "btc_1h.csv"
+CSV_PATH = ROOT_DIR / "data" / "btcusdt_4h.csv"
 SYMBOL = "BTCUSDT"
 
 # Strategy
