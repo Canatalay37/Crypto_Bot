@@ -51,18 +51,22 @@ class MACrossoverStrategy:
         self._rsi_seed_loss = 0.0
         self._rsi_history = deque(maxlen=3)
         self._in_position = False
+        self._position_side: str | None = None
         self._entry_price = 0.0
         self._stop_loss = 0.0
         self._take_profit = 0.0
+        self._trail_high: float | None = None
+        self._trail_low: float | None = None
         self._current_day: datetime.date | None = None
         self._day_high: float | None = None
         self._day_low: float | None = None
         self._trades_today = 0
         self._stops_today = 0
         self._trade_timestamps: deque[datetime] = deque()
-        self.daily_vol_threshold = 0.03  # 3% günlük aralık üstü = yüksek volatilite
-        self.stop_loss_pct = 0.01  # %1 risk
-        self.take_profit_pct = 0.03  # %3 hedef (RR=3)
+        self.daily_vol_threshold = 0.02  # 2% günlük aralık üstü = yüksek volatilite
+        self.stop_loss_pct = 0.01  # daha sık stop
+        self.take_profit_pct = 0.02  # daha sık kar alma
+        self.trailing_stop_pct = 0.008  # daha agresif trailing
 
     def on_candle(self, candle) -> MASignal:
         price = candle.close
@@ -86,29 +90,39 @@ class MACrossoverStrategy:
         ma_signal = self._ma_crossover_signal(price)
 
         if self._in_position:
-            # MA aşağı trend veya SL/TP ile çık
-            if ma_signal == "SELL" or price <= self._stop_loss or price >= self._take_profit:
-                action = "SELL"
+            self._update_trailing_stop(price)
+            # MA ters sinyal veya SL/TP ile çık
+            if self._position_side == "LONG":
+                if ma_signal == "SELL" or price <= self._stop_loss or price >= self._take_profit:
+                    action = "SELL"
+            elif self._position_side == "SHORT":
+                if ma_signal == "BUY" or price >= self._stop_loss or price <= self._take_profit:
+                    action = "BUY"
         else:
             if self._stops_today >= 4:
                 return MASignal("HOLD", self._ema20, self._ema200_4h, self._rsi, None, None)
-            # Trend filtresi: fiyat 4H EMA200 üstünde olsun
+            # Trend filtresi: EMA200 hazır olunca uygula
             ema200_rising = self._ema200_4h is not None and price > self._ema200_4h
-            # RSI bandını genişlet
-            rsi_in_band = self._rsi is not None and 35 <= self._rsi <= 65
-            rsi_uptrend = self._rsi_is_uptrend()
+            ema200_falling = self._ema200_4h is not None and price < self._ema200_4h
+            rsi = self._rsi
+            pullback_long = rsi is not None and rsi <= 45
+            pullback_short = rsi is not None and rsi >= 55
 
-            if ema200_rising and ma_signal == "BUY" and rsi_in_band and rsi_uptrend:
-                # BUY sinyali sadece tüm filtreler sağlanınca üret
+            if ema200_rising and (ma_signal == "BUY" or pullback_long):
+                # Trend yönünde pullback veya crossover
                 action = "BUY"
                 stop_loss = price * (1 - self.stop_loss_pct)
                 take_profit = price * (1 + self.take_profit_pct)
+            elif ema200_falling and (ma_signal == "SELL" or pullback_short):
+                # Trend yönünde pullback veya crossover
+                action = "SELL"
+                stop_loss = price * (1 + self.stop_loss_pct)
+                take_profit = price * (1 - self.take_profit_pct)
             elif (
                 self._pending_trend_entry
                 and self._last_relation == "above"
                 and ema200_rising
-                and rsi_in_band
-                and rsi_uptrend
+                and pullback_long
             ):
                 # İlk trend girişini, filtreler hazır olunca yakala
                 action = "BUY"
@@ -120,18 +134,24 @@ class MACrossoverStrategy:
                 print(
                     "DEBUG HOLD "
                     f"ma_signal={ma_signal} rel={self._last_relation} "
-                    f"ema200_rising={ema200_rising} rsi_in_band={rsi_in_band} "
-                    f"rsi_uptrend={rsi_uptrend} pending={self._pending_trend_entry}"
+                    f"ema200_rising={ema200_rising} pullback_long={pullback_long} "
+                    f"pending={self._pending_trend_entry}"
                 )
 
         # Yüksek volatilite günlerinde ve 90 trade hedefi gerideyse daha esnek giriş/çıkış
-        if action == "HOLD" and self._is_high_vol_day() and len(self._trade_timestamps) < 90:
-            if self._in_position and self._last_relation == "below":
+        if action == "HOLD" and self._is_high_vol_day() and len(self._trade_timestamps) < 60:
+            if self._in_position and self._position_side == "LONG" and self._last_relation == "below":
                 action = "SELL"
+            elif self._in_position and self._position_side == "SHORT" and self._last_relation == "above":
+                action = "BUY"
             elif (not self._in_position) and self._last_relation == "above" and self._trades_today < 2:
                 action = "BUY"
                 stop_loss = price * (1 - self.stop_loss_pct)
                 take_profit = price * (1 + self.take_profit_pct)
+            elif (not self._in_position) and self._last_relation == "below" and self._trades_today < 2:
+                action = "SELL"
+                stop_loss = price * (1 + self.stop_loss_pct)
+                take_profit = price * (1 - self.take_profit_pct)
 
         return MASignal(action, self._ema20, self._ema200_4h, self._rsi, stop_loss, take_profit)
 
@@ -150,24 +170,66 @@ class MACrossoverStrategy:
         if not executed:
             return
         if action == "BUY":
-            # Gerçekleşen giriş fiyatı üzerinden SL/TP belirle
-            self._in_position = True
-            self._pending_trend_entry = False
-            self._entry_price = price
-            self._stop_loss = price * (1 - self.stop_loss_pct)
-            self._take_profit = price * (1 + self.take_profit_pct)
+            if not self._in_position:
+                # LONG giriş
+                self._in_position = True
+                self._position_side = "LONG"
+                self._pending_trend_entry = False
+                self._entry_price = price
+                self._stop_loss = price * (1 - self.stop_loss_pct)
+                self._take_profit = price * (1 + self.take_profit_pct)
+                self._trail_high = price
+                self._trail_low = None
+            elif self._position_side == "SHORT":
+                # SHORT kapanış
+                self._in_position = False
+                self._position_side = None
+                self._entry_price = 0.0
+                self._stop_loss = 0.0
+                self._take_profit = 0.0
+                self._trail_high = None
+                self._trail_low = None
         elif action == "SELL":
-            # Çıkış sonrası pozisyon durumunu sıfırla
-            was_stop = price <= self._stop_loss if self._stop_loss else False
-            self._in_position = False
-            self._entry_price = 0.0
-            self._stop_loss = 0.0
-            self._take_profit = 0.0
-            if executed:
-                if was_stop:
-                    self._stops_today += 1
-                self._trades_today += 1
-                self._trade_timestamps.append(timestamp or datetime.utcnow())
+            if self._in_position and self._position_side == "LONG":
+                # LONG kapanış
+                was_stop = price <= self._stop_loss if self._stop_loss else False
+                self._in_position = False
+                self._position_side = None
+                self._entry_price = 0.0
+                self._stop_loss = 0.0
+                self._take_profit = 0.0
+                self._trail_high = None
+                self._trail_low = None
+                if executed:
+                    if was_stop:
+                        self._stops_today += 1
+                    self._trades_today += 1
+                    self._trade_timestamps.append(timestamp or datetime.utcnow())
+            elif not self._in_position:
+                # SHORT giriş
+                self._in_position = True
+                self._position_side = "SHORT"
+                self._entry_price = price
+                self._stop_loss = price * (1 + self.stop_loss_pct)
+                self._take_profit = price * (1 - self.take_profit_pct)
+                self._trail_low = price
+                self._trail_high = None
+
+    def _update_trailing_stop(self, price: float) -> None:
+        if self._position_side == "LONG":
+            if self._trail_high is None:
+                self._trail_high = price
+            self._trail_high = max(self._trail_high, price)
+            trailing_stop = self._trail_high * (1 - self.trailing_stop_pct)
+            if trailing_stop > self._stop_loss:
+                self._stop_loss = trailing_stop
+        elif self._position_side == "SHORT":
+            if self._trail_low is None:
+                self._trail_low = price
+            self._trail_low = min(self._trail_low, price)
+            trailing_stop = self._trail_low * (1 + self.trailing_stop_pct)
+            if self._stop_loss == 0.0 or trailing_stop < self._stop_loss:
+                self._stop_loss = trailing_stop
 
     def _update_ema20(self, price: float) -> None:
         if self._ema20 is None:

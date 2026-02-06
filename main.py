@@ -28,22 +28,40 @@ def main() -> None:
 
         executed = False
         qty = 0.0
-        if action == "BUY" and broker.position_qty <= 0:
-            if ORDER_SIZE is not None:
-                qty = ORDER_SIZE
-            else:
-                risk_cash = broker.cash * RISK_PER_TRADE
-                qty = risk_cash / candle.close if candle.close > 0 else 0.0
-            if qty > 0:
-                executed = broker.buy(candle.close, candle.timestamp, quantity=qty)
-                if executed and broker.trades:
-                    print(f"OPEN LONG price={broker.trades[-1].price}")
-        elif action == "SELL" and broker.position_qty > 0:
-            qty = broker.position_qty
-            executed = broker.sell(candle.close, candle.timestamp)
-            if executed and broker.trades:
-                last_trade = broker.trades[-1]
-                print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
+        if action == "BUY":
+            if broker.position_qty <= 0:
+                if broker.position_qty < 0:
+                    qty = abs(broker.position_qty)
+                elif ORDER_SIZE is not None:
+                    qty = ORDER_SIZE
+                else:
+                    risk_cash = broker.cash * RISK_PER_TRADE
+                    qty = risk_cash / candle.close if candle.close > 0 else 0.0
+                if qty > 0:
+                    executed = broker.buy(candle.close, candle.timestamp, quantity=qty)
+                    if executed and broker.trades:
+                        last_trade = broker.trades[-1]
+                        if broker.position_qty > 0:
+                            print(f"OPEN LONG price={last_trade.price}")
+                        else:
+                            print(f"CLOSE SHORT price={last_trade.price} pnl={last_trade.pnl:.2f}")
+        elif action == "SELL":
+            if broker.position_qty >= 0:
+                if broker.position_qty > 0:
+                    qty = broker.position_qty
+                elif ORDER_SIZE is not None:
+                    qty = ORDER_SIZE
+                else:
+                    risk_cash = broker.cash * RISK_PER_TRADE
+                    qty = risk_cash / candle.close if candle.close > 0 else 0.0
+                if qty > 0:
+                    executed = broker.sell(candle.close, candle.timestamp)
+                    if executed and broker.trades:
+                        last_trade = broker.trades[-1]
+                        if broker.position_qty < 0:
+                            print(f"OPEN SHORT price={last_trade.price}")
+                        else:
+                            print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
         strategy.on_fill(action, candle.close, executed, candle.timestamp)
 
         if executed:
@@ -63,7 +81,7 @@ def main() -> None:
             )
 
     final_balance = broker.equity(last_price) if last_price else broker.cash
-    closed = [t for t in broker.trades if t.side == "SELL"]
+    closed = [t for t in broker.trades if t.pnl != 0.0]
     win_rate = 0.0
     if closed:
         wins = sum(1 for t in closed if t.pnl > 0)

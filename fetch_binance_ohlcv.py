@@ -6,15 +6,22 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
-API_BASE = "https://api.binance.com/api/v3/klines"
+API_BASES = [
+    "https://api.binance.com/api/v3/klines",
+    "https://data.binance.com/api/v3/klines",
+]
 SYMBOL = "BTCUSDT"
-INTERVAL = "1h"
+INTERVAL = "4h"
 LIMIT = 1000
-OUTPUT_PATH = Path("data/btcusdt_1h.csv")
+OUTPUT_PATH = Path("data/btcusdt_4h.csv")
+TIMEOUT_SECONDS = 12
+MAX_RETRIES = 5
+RETRY_BACKOFF_SECONDS = 1.5
 
 
 def _to_millis(dt: datetime) -> int:
@@ -33,16 +40,37 @@ def _fetch_klines(start_ms: int, end_ms: int) -> list[list]:
         "endTime": end_ms,
         "limit": LIMIT,
     }
-    url = f"{API_BASE}?{urlencode(params)}"
-    with urlopen(url) as response:
-        return json.loads(response.read().decode("utf-8"))
+    last_error: Exception | None = None
+    for base in API_BASES:
+        url = f"{base}?{urlencode(params)}"
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                    if isinstance(payload, dict) and "code" in payload:
+                        raise RuntimeError(f"Binance error {payload.get('code')}: {payload.get('msg')}")
+                    return payload
+            except (HTTPError, URLError, TimeoutError, RuntimeError, json.JSONDecodeError) as exc:
+                last_error = exc
+                if isinstance(exc, HTTPError) and exc.code == 404:
+                    break
+                if attempt == MAX_RETRIES:
+                    break
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+    raise RuntimeError(f"Failed to fetch klines after {MAX_RETRIES} attempts: {last_error}")
 
 
 def _iter_ohlcv(start_dt: datetime, end_dt: datetime) -> Iterable[list]:
     # Binance pagination: move startTime forward by 1 interval after each batch
     start_ms = _to_millis(start_dt)
     end_ms = _to_millis(end_dt)
-    interval_ms = 60 * 60 * 1000
+    interval_ms_map = {
+        "1h": 60 * 60 * 1000,
+        "4h": 4 * 60 * 60 * 1000,
+        "1d": 24 * 60 * 60 * 1000,
+    }
+    interval_ms = interval_ms_map.get(INTERVAL, 60 * 60 * 1000)
     while start_ms < end_ms:
         data = _fetch_klines(start_ms, end_ms)
         if not data:

@@ -31,8 +31,18 @@ class PaperBroker:
         timestamp: Optional[datetime] = None,
         quantity: Optional[float] = None,
     ) -> bool:
+        # BUY can open long (flat) or close short (short -> flat)
         if self.position_qty > 0:
             return False
+        if self.position_qty < 0:
+            qty = abs(self.position_qty)
+            cost = qty * price
+            pnl = (self.entry_price - price) * qty
+            self.cash -= cost
+            self.position_qty = 0.0
+            self.entry_price = 0.0
+            self._log_trade(Trade("BUY", price, qty, timestamp or datetime.utcnow(), pnl=pnl))
+            return True
         qty = self._calc_quantity(price, quantity)
         if qty <= 0:
             return False
@@ -46,15 +56,26 @@ class PaperBroker:
         return True
 
     def sell(self, price: float, timestamp: Optional[datetime] = None) -> bool:
-        if self.position_qty <= 0:
+        # SELL can close long (long -> flat) or open short (flat -> short)
+        if self.position_qty > 0:
+            qty = self.position_qty
+            proceeds = qty * price
+            pnl = (price - self.entry_price) * qty
+            self.cash += proceeds
+            self.position_qty = 0.0
+            self.entry_price = 0.0
+            self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow(), pnl=pnl))
+            return True
+        if self.position_qty < 0:
             return False
-        qty = self.position_qty
+        qty = self._calc_quantity(price, None)
+        if qty <= 0:
+            return False
         proceeds = qty * price
-        pnl = (price - self.entry_price) * qty
         self.cash += proceeds
-        self.position_qty = 0.0
-        self.entry_price = 0.0
-        self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow(), pnl=pnl))
+        self.position_qty = -qty
+        self.entry_price = price
+        self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow()))
         return True
 
     def equity(self, current_price: float) -> float:

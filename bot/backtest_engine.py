@@ -35,15 +35,22 @@ class BacktestEngine:
             action = signal.action
 
             executed = False
-            if action == "BUY" and broker.position_qty == 0:
+            if action == "BUY":
                 executed = broker.buy(candle.close, candle.timestamp)
                 if executed and broker.trades:
-                    print(f"OPEN LONG price={broker.trades[-1].price}")
-            elif action == "SELL" and broker.position_qty > 0:
+                    last_trade = broker.trades[-1]
+                    if broker.position_qty > 0:
+                        print(f"OPEN LONG price={last_trade.price}")
+                    else:
+                        print(f"CLOSE SHORT price={last_trade.price} pnl={last_trade.pnl:.2f}")
+            elif action == "SELL":
                 executed = broker.sell(candle.close, candle.timestamp)
                 if executed and broker.trades:
                     last_trade = broker.trades[-1]
-                    print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
+                    if broker.position_qty < 0:
+                        print(f"OPEN SHORT price={last_trade.price}")
+                    else:
+                        print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
             strategy.on_fill(action, candle.close, executed, candle.timestamp)
 
             if self.log_every and idx % self.log_every == 0:
@@ -59,7 +66,7 @@ class BacktestEngine:
                 )
 
         final_balance = broker.equity(last_price) if last_price else broker.cash
-        closed = [t for t in broker.trades if t.side == "SELL"]
+        closed = [t for t in broker.trades if t.pnl != 0.0]
         total_pnl = sum(t.pnl for t in closed)
         win_rate = self._win_rate(closed)
         return BacktestResult(
