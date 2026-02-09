@@ -12,14 +12,21 @@ class Trade:
     quantity: float
     timestamp: datetime
     pnl: float = 0.0
+    fee: float = 0.0
 
 
 class PaperBroker:
-    def __init__(self, starting_balance: float, order_size: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        starting_balance: float,
+        order_size: Optional[float] = None,
+        fee_rate: float = 0.0,
+    ) -> None:
         self.cash = float(starting_balance)
         self.position_qty = 0.0
         self.entry_price = 0.0
         self.order_size = order_size
+        self.fee_rate = fee_rate
         self.trades: List[Trade] = []
 
     def _log_trade(self, trade: Trade) -> None:
@@ -36,50 +43,58 @@ class PaperBroker:
             return False
         if self.position_qty < 0:
             qty = abs(self.position_qty)
-            cost = qty * price
             pnl = (self.entry_price - price) * qty
-            self.cash -= cost
+            fee = qty * price * self.fee_rate
+            self.cash += pnl - fee
             self.position_qty = 0.0
             self.entry_price = 0.0
-            self._log_trade(Trade("BUY", price, qty, timestamp or datetime.utcnow(), pnl=pnl))
+            self._log_trade(Trade("BUY", price, qty, timestamp or datetime.utcnow(), pnl=pnl, fee=fee))
             return True
         qty = self._calc_quantity(price, quantity)
         if qty <= 0:
             return False
-        cost = qty * price
-        if cost > self.cash:
+        fee = qty * price * self.fee_rate
+        if fee > self.cash:
             return False
-        self.cash -= cost
+        self.cash -= fee
         self.position_qty = qty
         self.entry_price = price
-        self._log_trade(Trade("BUY", price, qty, timestamp or datetime.utcnow()))
+        self._log_trade(Trade("BUY", price, qty, timestamp or datetime.utcnow(), fee=fee))
         return True
 
     def sell(self, price: float, timestamp: Optional[datetime] = None) -> bool:
         # SELL can close long (long -> flat) or open short (flat -> short)
         if self.position_qty > 0:
             qty = self.position_qty
-            proceeds = qty * price
             pnl = (price - self.entry_price) * qty
-            self.cash += proceeds
+            fee = qty * price * self.fee_rate
+            self.cash += pnl - fee
             self.position_qty = 0.0
             self.entry_price = 0.0
-            self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow(), pnl=pnl))
+            self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow(), pnl=pnl, fee=fee))
             return True
         if self.position_qty < 0:
             return False
         qty = self._calc_quantity(price, None)
         if qty <= 0:
             return False
-        proceeds = qty * price
-        self.cash += proceeds
+        fee = qty * price * self.fee_rate
+        if fee > self.cash:
+            return False
+        self.cash -= fee
         self.position_qty = -qty
         self.entry_price = price
-        self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow()))
+        self._log_trade(Trade("SELL", price, qty, timestamp or datetime.utcnow(), fee=fee))
         return True
 
     def equity(self, current_price: float) -> float:
-        return self.cash + (self.position_qty * current_price)
+        if self.position_qty > 0:
+            unrealized = (current_price - self.entry_price) * self.position_qty
+        elif self.position_qty < 0:
+            unrealized = (self.entry_price - current_price) * abs(self.position_qty)
+        else:
+            unrealized = 0.0
+        return self.cash + unrealized
 
     def _calc_quantity(self, price: float, quantity: Optional[float]) -> float:
         if price <= 0:

@@ -12,6 +12,7 @@ class BacktestResult:
     trade_count: int
     win_rate: float
     total_pnl: float
+    max_drawdown: float
     final_balance: float
 
 
@@ -28,10 +29,11 @@ class BacktestEngine:
     ) -> BacktestResult:
         last_price = 0.0
         start_balance = broker.cash
+        peak_equity = broker.equity(0.0)
+        max_drawdown = 0.0
         for idx, candle in enumerate(feed.candles(), start=1):
             last_price = candle.close
             signal = strategy.generate_signal(candle)
-            print(f"ENGINE RECEIVED SIGNAL {signal.action}")
             action = signal.action
 
             executed = False
@@ -40,20 +42,37 @@ class BacktestEngine:
                 if executed and broker.trades:
                     last_trade = broker.trades[-1]
                     if broker.position_qty > 0:
-                        print(f"OPEN LONG price={last_trade.price}")
+                        print(
+                            f"ENTRY side=LONG price={last_trade.price:.2f} "
+                            f"size={last_trade.quantity:.6f}"
+                        )
                     else:
-                        print(f"CLOSE SHORT price={last_trade.price} pnl={last_trade.pnl:.2f}")
+                        print(
+                            f"EXIT side=SHORT price={last_trade.price:.2f} "
+                            f"pnl={last_trade.pnl:.2f} fee={last_trade.fee:.2f}"
+                        )
             elif action == "SELL":
                 executed = broker.sell(candle.close, candle.timestamp)
                 if executed and broker.trades:
                     last_trade = broker.trades[-1]
                     if broker.position_qty < 0:
-                        print(f"OPEN SHORT price={last_trade.price}")
+                        print(
+                            f"ENTRY side=SHORT price={last_trade.price:.2f} "
+                            f"size={last_trade.quantity:.6f}"
+                        )
                     else:
-                        print(f"CLOSE LONG price={last_trade.price} pnl={last_trade.pnl:.2f}")
+                        print(
+                            f"EXIT side=LONG price={last_trade.price:.2f} "
+                            f"pnl={last_trade.pnl:.2f} fee={last_trade.fee:.2f}"
+                        )
             strategy.on_fill(action, candle.close, executed, candle.timestamp)
 
-            if self.log_every and idx % self.log_every == 0:
+            equity = broker.equity(candle.close)
+            peak_equity = max(peak_equity, equity)
+            if peak_equity > 0:
+                drawdown = (peak_equity - equity) / peak_equity
+                max_drawdown = max(max_drawdown, drawdown)
+            if self.log_every and idx % self.log_every == 0 and executed:
                 self._log_step(
                     idx,
                     candle,
@@ -73,6 +92,7 @@ class BacktestEngine:
             trade_count=len(closed),
             win_rate=win_rate,
             total_pnl=total_pnl,
+            max_drawdown=max_drawdown,
             final_balance=final_balance,
         )
 
