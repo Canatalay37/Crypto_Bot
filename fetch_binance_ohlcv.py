@@ -16,9 +16,9 @@ API_BASES = [
     "https://data.binance.com/api/v3/klines",
 ]
 SYMBOL = "BTCUSDT"
-INTERVAL = "1h"
+INTERVAL = "4h"
 LIMIT = 1000
-OUTPUT_PATH = Path("data/btcusdt_1h.csv")
+OUTPUT_PATH = Path("data/btcusdt_4h.csv")
 TIMEOUT_SECONDS = 12
 MAX_RETRIES = 5
 RETRY_BACKOFF_SECONDS = 1.5
